@@ -1,7 +1,10 @@
+from releases import ReleaseJob
+from PySide6.QtWidgets import QMessageBox
+from PySide6.QtCore import QTimer
 import sys, os, subprocess
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal, QSettings, QUrl, Qt
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QIcon
 from PySide6.QtWidgets import (QApplication,QWidget,QLabel,QLineEdit,QComboBox,
     QPushButton,QVBoxLayout,QHBoxLayout,QProgressBar,QFileDialog)
 from engine import download, HEIGHTS
@@ -55,10 +58,13 @@ class Window(QWidget):
             w=QPushButton(title)
             w.clicked.connect(slot)
             return w
-        brand=QLabel('MEDIA POCKET     /     2.1')
+        brand=QLabel('MEDIA POCKET     /     2.3')
         brand.setObjectName('brand')
-        self.update_button=button('Check for updates',self.check_updates)
-        row(brand,self.update_button)
+        self.update_button=button('Check for updates',lambda:self.updates())
+        logo=QLabel()
+        logo.setPixmap(QApplication.windowIcon().pixmap(44,44))
+        logo.setFixedWidth(48)
+        row(logo,brand,self.update_button)
         label('Save a video or photo','title')
         label('YouTube, Instagram, Facebook, TikTok, Vimeo, Dailymotion, Reddit, Twitch, X, Bilibili and Pinterest','small')
         box.addSpacing(6)
@@ -92,6 +98,8 @@ class Window(QWidget):
         self.status.setTextFormat(Qt.PlainText)
         box.addStretch()
         label('Only save content you own or have permission to download.','small')
+        self.offer=self.updater=None
+        QTimer.singleShot(300,lambda:self.updates(True))
         self.job=Task(self)
         self.job.progress.connect(self.progress)
         self.job.result.connect(self.result)
@@ -117,6 +125,7 @@ class Window(QWidget):
     def busy(self,state):
         for w in (self.mode,self.link,self.quality,self.browse,self.go,self.paste,self.update_button):
             w.setEnabled(not state)
+        if self.updater: self.update_button.setEnabled(False)
         if not state: self.update_mode()
         self.go.setText('Working…' if state else 'Download')
     def progress(self,msg,value):
@@ -137,27 +146,68 @@ class Window(QWidget):
         self.status.setStyleSheet('')
         self.progress('Starting…',-1)
         self.job.start()
-    def check_updates(self):
-        root=Path(__file__).resolve().parent
-        if os.name!='nt' or not (root/'.git').is_dir():
-            self.result('Run Install.bat on Windows to enable GitHub updates.',False)
-            return
-        try:
-            subprocess.Popen([str(root/'.desktop'/'Scripts'/'python.exe'),'update.py'],
-                             cwd=root,creationflags=subprocess.CREATE_NEW_CONSOLE)
-        except OSError as exc:
-            self.result(str(exc),False)
-            return
-        self.close()
+    def updates(self,automatic=False):
+        if self.updater or self.job.isRunning(): return
+        if self.offer:
+            tag,_,size,_=self.offer
+            reply=QMessageBox.question(self,'Media Pocket update',
+                f'Download {tag} ({size/1048576:.0f} MB) from GitHub?\n\nAfter verification, Media Pocket will close and open the Windows setup wizard. Your downloads will stay in place.',
+                QMessageBox.Yes|QMessageBox.No,QMessageBox.No)
+            if reply!=QMessageBox.Yes: return
+            self.busy(True)
+            self.status.setStyleSheet('')
+            self.progress('Downloading update',0)
+        self.automatic=automatic
+        self.updater=ReleaseJob(self,self.offer)
+        self.update_button.setEnabled(False)
+        self.update_button.setText('Updating…' if self.offer else 'Checking…')
+        self.updater.progress.connect(lambda n:self.progress('Downloading update',n))
+        self.updater.finished.connect(self.update_done)
+        self.updater.start()
 
+    def update_done(self):
+        task=self.updater
+        self.updater=None
+        task.deleteLater()
+        if task.info: self.busy(False)
+        self.update_button.setEnabled(not self.job.isRunning())
+        self.update_button.setText('Check for updates')
+        if task.error:
+            self.offer=None
+            if self.automatic: self.update_button.setToolTip(task.error)
+            else: self.result(task.error,False)
+        elif task.info:
+            try:
+                os.startfile(str(task.result))
+                self.close()
+            except OSError:
+                self.result('Could not launch setup. Open '+str(task.result),False)
+        elif task.result:
+            self.offer=task.result
+            self.update_button.setText('Install '+self.offer[0])
+            self.update_button.setToolTip('A new Windows release is available on GitHub.')
+            if not self.automatic: self.updates()
+        elif not self.automatic:
+            QMessageBox.information(self,'Media Pocket','You have the latest available version.')
     def closeEvent(self,event):
+        if self.updater:
+            self.hint.setText("Please wait for the update request to finish.")
+            event.ignore()
+            return
         if self.job.isRunning():
             self.hint.setText('Wait for the current download to finish before closing.')
             event.ignore()
         else: event.accept()
 
 if __name__=='__main__':
+    root=Path(__file__).resolve().parent
+    if os.name=='nt':
+        import ctypes
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('MediaPocket.Desktop')
+        os.environ['PATH']=str(root)+os.pathsep+os.environ.get('PATH','')
+        os.environ['QT_PLUGIN_PATH']=str(root/'packages'/'PySide6'/'plugins')
     app=QApplication(sys.argv)
+    app.setWindowIcon(QIcon(str(root/'MediaPocket.ico')))
     app.setStyle('Fusion')
     win=Window()
     win.show()
