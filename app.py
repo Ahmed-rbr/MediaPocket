@@ -1,4 +1,4 @@
-import sys
+import sys, os, subprocess
 from pathlib import Path
 from PySide6.QtCore import QThread, Signal, QSettings, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
@@ -55,7 +55,10 @@ class Window(QWidget):
             w=QPushButton(title)
             w.clicked.connect(slot)
             return w
-        label('MEDIA POCKET     /     02','brand')
+        brand=QLabel('MEDIA POCKET     /     2.1')
+        brand.setObjectName('brand')
+        self.update_button=button('Check for updates',self.check_updates)
+        row(brand,self.update_button)
         label('Save a video or photo','title')
         label('YouTube, Instagram, Facebook, TikTok, Vimeo, Dailymotion, Reddit, Twitch, X, Bilibili and Pinterest','small')
         box.addSpacing(6)
@@ -112,7 +115,7 @@ class Window(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
         except OSError as e: self.status.setText(str(e))
     def busy(self,state):
-        for w in (self.mode,self.link,self.quality,self.browse,self.go,self.paste):
+        for w in (self.mode,self.link,self.quality,self.browse,self.go,self.paste,self.update_button):
             w.setEnabled(not state)
         if not state: self.update_mode()
         self.go.setText('Working…' if state else 'Download')
@@ -134,6 +137,19 @@ class Window(QWidget):
         self.status.setStyleSheet('')
         self.progress('Starting…',-1)
         self.job.start()
+    def check_updates(self):
+        root=Path(__file__).resolve().parent
+        if os.name!='nt' or not (root/'.git').is_dir():
+            self.result('Run Install.bat on Windows to enable GitHub updates.',False)
+            return
+        try:
+            subprocess.Popen([str(root/'.desktop'/'Scripts'/'python.exe'),'update.py'],
+                             cwd=root,creationflags=subprocess.CREATE_NEW_CONSOLE)
+        except OSError as exc:
+            self.result(str(exc),False)
+            return
+        self.close()
+
     def closeEvent(self,event):
         if self.job.isRunning():
             self.hint.setText('Wait for the current download to finish before closing.')
