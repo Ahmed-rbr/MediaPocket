@@ -1,0 +1,4 @@
+.desktop/
+.envapp/
+__pycache__/
+*.pyc
