@@ -1,136 +1,164 @@
-import os, sys, subprocess, threading, queue, tempfile, shutil
+import sys, os, subprocess
 from pathlib import Path
-from urllib.parse import urlsplit
-from html.parser import HTMLParser
-import tkinter as tk
-from tkinter import ttk, filedialog
+from PySide6.QtCore import QThread, Signal, QSettings, QUrl, Qt
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QApplication,QWidget,QLabel,QLineEdit,QComboBox,
+    QPushButton,QVBoxLayout,QHBoxLayout,QProgressBar,QFileDialog)
+from engine import download, HEIGHTS
 
-def site(url):
-    u=urlsplit(url)
-    h=u.hostname or ''
-    if u.scheme=='https' and not u.username and not any(c.isspace() for c in url):
-        for domain in ('youtube.com','youtu.be','facebook.com','fb.watch','instagram.com'):
-            if h==domain or h.endswith('.'+domain):
-                return domain
-    raise ValueError('Paste a full HTTPS link from YouTube, Facebook or Instagram.')
+class Task(QThread):
+    progress=Signal(str,int)
+    result=Signal(str,bool)
+    def run(self):
+        try:
+            files=download(*self.args,self.progress.emit)
+            msg=files[0].name if len(files)==1 else f'{len(files)} files'
+            self.result.emit('Saved  •  '+msg,True)
+        except Exception as e:
+            self.result.emit(str(e)[:400],False)
 
-class Preview(HTMLParser):
-    src=''
-    def handle_starttag(self,tag,attrs):
-        a=dict(attrs)
-        if tag=='meta' and a.get('property')=='og:image' and not self.src:
-            self.src=a.get('content','')
+class Window(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle('Media Pocket  2')
+        self.resize(720,610)
+        self.settings=QSettings('MediaPocket','Desktop')
+        self.setStyleSheet("""
+        QWidget {background:#101827;color:#ecf2ff;font: 15px 'Segoe UI';}
+        QLabel#title {font-size:32px;font-weight:700;}
+        QLabel#small {font-size:13px;color:#adbed9;}
+        QLabel#brand {color:#62e2c0;font-weight:700;}
+        QLineEdit,QComboBox,QPushButton {padding:11px;border-radius:8px;
+        background:#202e46;border:1px solid #34435d;}
+        QLineEdit:focus,QComboBox:focus {border-color:#62e2c0;}
+        QPushButton:hover {background:#304465;}
+        QPushButton#go {background:#61e4bd;color:#06291f;font-weight:700;padding:14px;}
+        QPushButton#go:hover {background:#9ef4d9;}
+        QPushButton#go:disabled {background:#668a8c;}
+        QProgressBar {background:#273751;border:none;border-radius:4px;}
+        QProgressBar::chunk {background:#61e4bd;border-radius:4px;}
+        """)
+        box=QVBoxLayout(self)
+        box.setContentsMargins(34,28,34,28)
+        box.setSpacing(12)
+        def label(text,name=''):
+            w=QLabel(text)
+            w.setObjectName(name)
+            w.setWordWrap(True)
+            box.addWidget(w)
+            return w
+        def row(*items):
+            layout=QHBoxLayout()
+            for item in items: layout.addWidget(item)
+            box.addLayout(layout)
+        def button(title,slot):
+            w=QPushButton(title)
+            w.clicked.connect(slot)
+            return w
+        brand=QLabel('MEDIA POCKET     /     2.1')
+        brand.setObjectName('brand')
+        self.update_button=button('Check for updates',self.check_updates)
+        row(brand,self.update_button)
+        label('Save a video or photo','title')
+        label('YouTube, Instagram, Facebook, TikTok, Vimeo, Dailymotion, Reddit, Twitch, X, Bilibili and Pinterest','small')
+        box.addSpacing(6)
+        self.link=QLineEdit()
+        self.link.setPlaceholderText('Paste a public video or post link')
+        self.paste=button('Paste',lambda:self.link.setText(QApplication.clipboard().text().strip()))
+        row(self.link,self.paste)
+        self.mode=QComboBox()
+        self.mode.addItems(['Video with audio  ·  MP4','Photos'])
+        self.quality=QComboBox()
+        self.quality.addItem('Best available',None)
+        for h in reversed(HEIGHTS): self.quality.addItem(f'Up to {h}p',h)
+        self.quality.setCurrentIndex(max(0,self.quality.findData(int(self.settings.value('height',0)))))
+        row(self.mode,self.quality)
+        self.hint=label('','small')
+        self.mode.currentIndexChanged.connect(self.update_mode)
+        self.update_mode()
+        label('Save location')
+        self.folder=QLineEdit(self.settings.value('folder',str(Path.home()/'Downloads'/'Media Pocket')))
+        self.folder.setReadOnly(True)
+        self.browse=button('Browse',self.choose)
+        row(self.folder,self.browse)
+        self.go=button('Download',self.start)
+        self.go.setObjectName('go')
+        row(self.go,button('Open folder',self.open_folder))
+        self.bar=QProgressBar()
+        self.bar.setFixedHeight(8)
+        self.bar.setTextVisible(False)
+        box.addWidget(self.bar)
+        self.status=label('Ready for a link.')
+        self.status.setTextFormat(Qt.PlainText)
+        box.addStretch()
+        label('Only save content you own or have permission to download.','small')
+        self.job=Task(self)
+        self.job.progress.connect(self.progress)
+        self.job.result.connect(self.result)
+        self.job.finished.connect(lambda:self.busy(False))
+        self.link.returnPressed.connect(self.go.click)
 
-def facebook(url,d):
-    import requests
-    from PIL import Image
-    r=requests.get(url,timeout=25)
-    r.raise_for_status()
-    p=Preview()
-    p.feed(r.text)
-    u=urlsplit(p.src)
-    if u.scheme!='https' or not (u.hostname or '').endswith(('.fbcdn.net','.facebook.com','.fbsbx.com')):
-        raise ValueError('No accessible Facebook preview. Try the individual public photo link.')
-    with requests.get(p.src,stream=True,timeout=30) as r:
-        r.raise_for_status()
-        with tempfile.TemporaryFile() as f:
-            for chunk in r.iter_content(65536):
-                f.write(chunk)
-                if f.tell()>30000000: raise ValueError('Preview too large.')
-            f.seek(0)
-            with Image.open(f) as im:
-                im.verify()
-                ext={'JPEG':'jpg','PNG':'png','WEBP':'webp'}[im.format]
-            f.seek(0)
-            with tempfile.NamedTemporaryFile(dir=d,prefix='Facebook-preview-',suffix='.'+ext,delete=False) as out:
-                shutil.copyfileobj(f,out)
+    def update_mode(self):
+        photo=self.mode.currentIndex()==1
+        self.quality.setEnabled(not photo)
+        self.hint.setText('Instagram photo posts or Facebook preview images only.' if photo else
+                          'Select a maximum video height. Sound is required.')
+    def choose(self):
+        path=QFileDialog.getExistingDirectory(self,'Save location',self.folder.text())
+        if path:
+            self.folder.setText(path)
+            self.settings.setValue('folder',path)
+    def open_folder(self):
+        try:
+            path=Path(self.folder.text())
+            path.mkdir(exist_ok=True,parents=True)
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path)))
+        except OSError as e: self.status.setText(str(e))
+    def busy(self,state):
+        for w in (self.mode,self.link,self.quality,self.browse,self.go,self.paste,self.update_button):
+            w.setEnabled(not state)
+        if not state: self.update_mode()
+        self.go.setText('Working…' if state else 'Download')
+    def progress(self,msg,value):
+        self.bar.setRange(0,0 if value<0 else 100)
+        self.bar.setValue(max(value,0))
+        self.status.setText(msg+(f'  {value}%' if value>=0 else ''))
+    def result(self,msg,ok):
+        self.bar.setRange(0,100)
+        self.bar.setValue(100 if ok else 0)
+        self.status.setStyleSheet('color:'+('#62e2c0' if ok else '#ffaf99'))
+        self.status.setText(msg)
+    def start(self):
+        if self.job.isRunning(): return
+        height=self.quality.currentData()
+        self.settings.setValue('height',height or 0)
+        self.job.args=(self.link.text().strip(),height,bool(self.mode.currentIndex()),Path(self.folder.text()))
+        self.busy(True)
+        self.status.setStyleSheet('')
+        self.progress('Starting…',-1)
+        self.job.start()
+    def check_updates(self):
+        root=Path(__file__).resolve().parent
+        if os.name!='nt' or not (root/'.git').is_dir():
+            self.result('Run Install.bat on Windows to enable GitHub updates.',False)
+            return
+        try:
+            subprocess.Popen([str(root/'.desktop'/'Scripts'/'python.exe'),'update.py'],
+                             cwd=root,creationflags=subprocess.CREATE_NEW_CONSOLE)
+        except OSError as exc:
+            self.result(str(exc),False)
+            return
+        self.close()
 
-def download(url,mode,d):
-    s=site(url)
-    d.mkdir(parents=True,exist_ok=True)
-    cmd=[sys.executable,'-m']
-    if mode=='Photos':
-        if s=='facebook.com':
-            facebook(url,d)
-            return 'Saved Facebook preview. Check the image in your folder.'
-        if s!='instagram.com' or not urlsplit(url).path.startswith('/p/'):
-            raise ValueError('Use an Instagram /p/ post or a Facebook photo link.')
-        cmd+=['gallery_dl','--config-ignore','-D',str(d),'--filter',"extension in ('jpg','jpeg','png','webp','avif')",url]
-    else:
-        import imageio_ffmpeg
-        limit='' if mode=='Best video' else '[height<=720]'
-        fmt=f'bv{limit}[ext=mp4]+ba[ext=m4a]/b{limit}[ext=mp4]/bv{limit}+ba/b{limit}'
-        cmd+=['yt_dlp','--ignore-config','--no-playlist','--windows-filenames','--no-overwrites',
-              '--ffmpeg-location',imageio_ffmpeg.get_ffmpeg_exe(),'-f',fmt,'--newline','-P',str(d),
-              '-o','%(title).80s [%(id)s].%(ext)s',url]
-    with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True,errors='replace') as proc:
-        last=''
-        for line in proc.stdout:
-            if line.strip():
-                last=line.strip()
-                events.put((False,last[-220:]))
-        if proc.wait(): raise ValueError(last[-220:] or 'Download failed. Try another public link.')
-    return 'Request finished. Check your folder for matching files.'
+    def closeEvent(self,event):
+        if self.job.isRunning():
+            self.hint.setText('Wait for the current download to finish before closing.')
+            event.ignore()
+        else: event.accept()
 
-events=queue.Queue()
-def work(url,mode,d):
-    try:
-        before=set(d.iterdir()) if d.exists() else set()
-        msg=download(url,mode,d)
-        if mode=='Photos' and not set(d.iterdir())-before:
-            msg='No new photos. The post may be restricted, video-only or already saved.'
-    except Exception as e: msg='Could not download. '+str(e)
-    events.put((True,msg))
-
-def main():
-    root=tk.Tk()
-    root.title('Media Pocket')
-    root.geometry('640x460')
-    root.minsize(550,450)
-    pane=ttk.Frame(root,padding=28)
-    pane.pack(fill='both',expand=True)
-    pane.columnconfigure(0,weight=1)
-    path=tk.StringVar(value=str(Path.home()/'Downloads'/'Media Pocket'))
-    link=tk.StringVar()
-    status=tk.StringVar(value='Ready for a public link.')
-    def label(t,r,font=('Segoe UI',10)):
-        ttk.Label(pane,text=t,font=font).grid(row=r,columnspan=2,sticky='w',pady=5)
-    label('Media Pocket',0,('Segoe UI',23,'bold'))
-    label('YouTube   /   Facebook   /   Instagram',1)
-    ttk.Entry(pane,textvariable=link,font=('Segoe UI',11)).grid(row=2,column=0,sticky='ew',pady=10)
-    def paste():
-        try: link.set(root.clipboard_get().strip())
-        except tk.TclError: status.set('Copy a link first.')
-    ttk.Button(pane,text='Paste',command=paste).grid(row=2,column=1,padx=6)
-    mode=ttk.Combobox(pane,state='readonly',values=['Best video','Video up to 720p','Photos'])
-    mode.current(0)
-    mode.grid(row=3,column=0,sticky='ew')
-    label('Save to',4)
-    ttk.Entry(pane,textvariable=path,state='readonly').grid(row=5,column=0,sticky='ew')
-    ttk.Button(pane,text='Browse',command=lambda:path.set(filedialog.askdirectory() or path.get())).grid(row=5,column=1)
-    bar=ttk.Progressbar(pane,mode='indeterminate')
-    bar.grid(row=7,columnspan=2,sticky='ew')
-    def start():
-        button.configure(state='disabled')
-        status.set('Connecting…')
-        bar.start()
-        threading.Thread(target=work,args=(link.get().strip(),mode.get(),Path(path.get())),daemon=True).start()
-    button=ttk.Button(pane,text='Download',command=start,padding=9)
-    button.grid(row=6,column=0,sticky='ew',pady=14)
-    def show():
-        d=Path(path.get())
-        d.mkdir(parents=True,exist_ok=True)
-        os.startfile(str(d))
-    ttk.Button(pane,text='Open folder',command=show).grid(row=6,column=1,padx=6)
-    ttk.Label(pane,textvariable=status,wraplength=480).grid(row=8,columnspan=2,sticky='w',pady=10)
-    def poll():
-        while not events.empty():
-            done,msg=events.get()
-            status.set(msg)
-            if done:
-                bar.stop()
-                button.configure(state='normal')
-        root.after(120,poll)
-    poll()
-    root.mainloop()
-if __name__=='__main__': main()
+if __name__=='__main__':
+    app=QApplication(sys.argv)
+    app.setStyle('Fusion')
+    win=Window()
+    win.show()
+    sys.exit(app.exec())
