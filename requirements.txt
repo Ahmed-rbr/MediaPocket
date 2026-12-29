@@ -1,0 +1,6 @@
+PySide6-Essentials>=6.7,<7
+yt-dlp[default]
+gallery-dl
+imageio-ffmpeg
+requests
+Pillow
