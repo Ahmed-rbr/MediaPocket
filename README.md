@@ -4,9 +4,9 @@ Save public videos and photos you have permission to download. Choose a maximum 
 
 ## Windows 10 and 11 · 64-bit
 
-**[Windows installers on GitHub Releases](https://github.com/Ahmed-rbr/MediaPocket/releases)**
+**[Download Media Pocket 2.2 for Windows (123 MB)](https://github.com/Ahmed-rbr/MediaPocket/releases/download/v2.2.0/MediaPocket-Setup-2.2.exe)** · [All releases](https://github.com/Ahmed-rbr/MediaPocket/releases)
 
-When a release is available, expand **Assets**, download the `.exe` and run the setup wizard. The installer includes the required runtime. No GitHub account, Git or separate Python installation is needed. Version 2.2 is unsigned.
+Open the downloaded installer and follow the setup wizard. The installer includes the required runtime. No GitHub account, Git or separate Python installation is needed. Version 2.2 is unsigned.
 
 ## Install from source
 
