@@ -27,3 +27,14 @@ Only save material you have permission to download under site rules.
 
 Developers can run python test_media.py in the installed environment.
 The test generates local media and uses a loopback server.
+
+VERSION 2.1 | Installation with GitHub updates (recommended)
+Install Python 3.12 and Git for Windows with Git Credential Manager.
+Run Install.bat instead of Start.bat for the first installation.
+Sign in using a GitHub account with access to Ahmed-rbr/MediaPocket.
+The installer clones desktop-v2 into %LOCALAPPDATA%\MediaPocket.
+Use the new desktop shortcut thereafter. You can remove the installer ZIP.
+Click Check for updates to close, check GitHub and reopen the app.
+Only fast-forward changes from desktop-v2 are applied. Changes pushed
+only to main will not be installed. If dependency refresh fails, rerun
+Start.bat inside the installed folder. Downloads live separately.
